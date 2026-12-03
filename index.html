@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Calendario · Tu Cita Lista</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="calendario.js"></script>
+<style>
+  :root {
+    --fondo: var(--tg-theme-bg-color, #ffffff);
+    --fondo-2: var(--tg-theme-secondary-bg-color, #f2f0f5);
+    --texto: var(--tg-theme-text-color, #1d1a22);
+    --suave: var(--tg-theme-hint-color, #8a8494);
+    --acento: var(--tg-theme-button-color, #8a3f6e);
+    --sobre-acento: var(--tg-theme-button-text-color, #ffffff);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fondo); color: var(--texto);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font-variant-numeric: tabular-nums;
+    padding: 18px 0 calc(24px + env(safe-area-inset-bottom));
+  }
+  header { padding: 0 18px 14px; }
+  h1 { font-size: 22px; line-height: 1.2; margin: 0 0 2px; font-weight: 700; letter-spacing: -0.01em; }
+  .ayuda { margin: 0; color: var(--suave); font-size: 14px; }
+
+  /* La cinta de días: lo memorable de la página. El número del día manda; el nombre lo acompaña. */
+  .dias { display: flex; gap: 6px; overflow-x: auto; padding: 4px 18px 14px; scroll-snap-type: x mandatory;
+          scroll-padding-inline: 18px;
+          scrollbar-width: none; }
+  .dias::-webkit-scrollbar { display: none; }
+  .dia { flex: 0 0 58px; scroll-snap-align: start; border: 0; border-radius: 16px; padding: 8px 0 10px;
+         background: var(--fondo-2); color: var(--texto); font: inherit; cursor: pointer; text-align: center; }
+  .dia span { display: block; font-size: 12px; color: var(--suave); }
+  .dia strong { display: block; font-size: 24px; line-height: 1.1; font-weight: 600; }
+  .dia[aria-pressed="true"] { background: var(--acento); color: var(--sobre-acento); }
+  .dia[aria-pressed="true"] span { color: var(--sobre-acento); opacity: .85; }
+  .dia:disabled { opacity: .35; cursor: default; }
+
+  main { padding: 0 18px; }
+  h2 { font-size: 17px; margin: 6px 0 10px; font-weight: 600; }
+  h3 { font-size: 14px; color: var(--suave); font-weight: 500; margin: 16px 0 8px; }
+  .horas { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 8px; }
+  .hora { border: 1.5px solid var(--fondo-2); background: transparent; color: var(--texto); border-radius: 12px;
+          padding: 11px 0; font: inherit; font-size: 16px; cursor: pointer; }
+  .hora[aria-pressed="true"] { border-color: var(--acento); background: var(--acento); color: var(--sobre-acento); }
+  button:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
+  .aviso { margin: 24px 0; padding: 14px 16px; border-radius: 14px; background: var(--fondo-2); }
+  #confirmar { display: none; width: calc(100% - 36px); margin: 20px 18px 0; border: 0; border-radius: 12px;
+               padding: 14px; background: var(--acento); color: var(--sobre-acento); font: inherit; font-weight: 600; }
+  @media (prefers-reduced-motion: no-preference) { .dia, .hora { transition: background-color .12s, color .12s; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titulo">Tu cita</h1>
+  <p class="ayuda">Elige el día y la hora. El negocio confirma tu cita por el chat.</p>
+</header>
+<nav class="dias" id="dias" aria-label="Días con horarios"></nav>
+<main id="contenido"></main>
+<button id="confirmar" type="button"></button>
+
+<script>
+(function () {
+  "use strict";
+  var DIAS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+  var DIAS_LARGOS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+  var MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+               "noviembre", "diciembre"];
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var datos = Calendario.leer(location.hash);
+  var elegido = null;  // {fecha, minutos}
+
+  function aFecha(aaaammdd) {
+    return new Date(+aaaammdd.slice(0, 4), +aaaammdd.slice(4, 6) - 1, +aaaammdd.slice(6, 8));
+  }
+  function nombreDia(aaaammdd) {
+    var f = aFecha(aaaammdd);
+    return DIAS_LARGOS[f.getDay()] + " " + f.getDate() + " de " + MESES[f.getMonth()];
+  }
+  function corto(aaaammdd) {
+    var f = aFecha(aaaammdd);
+    return DIAS[f.getDay()] + " " + f.getDate() + "/" + (f.getMonth() + 1);
+  }
+  function boton(clase, html, alPulsar) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = clase; b.innerHTML = html;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", alPulsar);
+    return b;
+  }
+
+  function aviso(texto) {
+    document.getElementById("contenido").innerHTML = '<p class="aviso"></p>';
+    document.querySelector(".aviso").textContent = texto;
+  }
+
+  if (!datos) { aviso("Este calendario se abre desde el chat del bot, con el botón «📅 Ver calendario»."); return; }
+  document.getElementById("titulo").textContent = datos.titulo;
+  if (tg) { tg.ready(); tg.expand(); }
+
+  var cinta = document.getElementById("dias");
+  var primerDia = null;
+  datos.dias.forEach(function (dia) {
+    var f = aFecha(dia.fecha);
+    var b = boton("dia", "<span>" + DIAS[f.getDay()] + "</span><strong>" + f.getDate() + "</strong>",
+                  function () { mostrarDia(dia, b); });
+    b.setAttribute("aria-label", nombreDia(dia.fecha) + (dia.horas.length ? "" : ", sin horarios"));
+    b.disabled = dia.horas.length === 0;
+    cinta.appendChild(b);
+    if (!primerDia && dia.horas.length) primerDia = [dia, b];
+  });
+  if (!primerDia) { aviso("No quedan horarios libres. Vuelve al chat y elige otro servicio o profesional."); return; }
+
+  function mostrarDia(dia, botonDia) {
+    cinta.querySelectorAll(".dia").forEach(function (x) { x.setAttribute("aria-pressed", String(x === botonDia)); });
+    var cont = document.getElementById("contenido");
+    cont.innerHTML = "";
+    var h2 = document.createElement("h2"); h2.textContent = nombreDia(dia.fecha); cont.appendChild(h2);
+    [["Mañana", 0, 720], ["Tarde", 720, 1080], ["Noche", 1080, 1440]].forEach(function (franja) {
+      var horas = dia.horas.filter(function (m) { return m >= franja[1] && m < franja[2]; });
+      if (!horas.length) return;
+      var h3 = document.createElement("h3"); h3.textContent = franja[0]; cont.appendChild(h3);
+      var grilla = document.createElement("div"); grilla.className = "horas"; grilla.setAttribute("role", "group");
+      horas.forEach(function (m) {
+        var b = boton("hora", Calendario.hhmm(m), function () { elegir(dia.fecha, m, b); });
+        grilla.appendChild(b);
+      });
+      cont.appendChild(grilla);
+    });
+    elegido = null; actualizarBoton();
+  }
+
+  function elegir(fecha, minutos, b) {
+    document.querySelectorAll(".hora").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+    elegido = { fecha: fecha, minutos: minutos };
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+    actualizarBoton();
+  }
+
+  var respaldo = document.getElementById("confirmar");
+  function textoBoton() { return "Elegir " + corto(elegido.fecha) + " a las " + Calendario.hhmm(elegido.minutos); }
+  function enviar() {
+    if (!elegido) return;
+    var json = Calendario.respuesta(datos, elegido.fecha, elegido.minutos);
+    if (tg && tg.initData !== undefined && tg.sendData) tg.sendData(json);   // Telegram cierra la página
+  }
+  function actualizarBoton() {
+    var usaMain = tg && tg.MainButton && tg.platform && tg.platform !== "unknown";
+    if (usaMain) {
+      if (elegido) { tg.MainButton.setText(textoBoton()); tg.MainButton.show(); } else { tg.MainButton.hide(); }
+    } else {
+      respaldo.style.display = elegido ? "block" : "none";
+      if (elegido) respaldo.textContent = textoBoton();
+    }
+  }
+  if (tg && tg.MainButton) tg.MainButton.onClick(enviar);
+  respaldo.addEventListener("click", enviar);
+  mostrarDia(primerDia[0], primerDia[1]);
+})();
+</script>
+</body>
+</html>
